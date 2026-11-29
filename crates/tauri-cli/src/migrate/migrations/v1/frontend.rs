@@ -171,7 +171,7 @@ fn migrate_imports<'a>(
   for (source_type, js_source, script_start) in sources {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, js_source, source_type).parse();
-    if !ret.errors.is_empty() {
+    if ret.diagnostics.has_errors() {
       crate::error::bail!(
         "failed to parse {} as valid Javascript/Typescript file",
         path.display()
@@ -185,7 +185,10 @@ fn migrate_imports<'a>(
 
     for import in program.body.iter_mut() {
       if let Statement::ImportDeclaration(stmt) = import {
-        let module = stmt.source.value.as_str();
+        // a module path that is not valid UTF-8 can't be a Tauri module
+        let Some(module) = stmt.source.value.as_str() else {
+          continue;
+        };
 
         // convert module to its pluginfied module or renamed one
         // import { ... } from "@tauri-apps/api/window" -> import { ... } from "@tauri-apps/api/webviewWindow"
@@ -393,9 +396,9 @@ mod tests {
       let allocator = Allocator::default();
       let ret = Parser::new(&allocator, &script_source, source_type).parse();
       assert!(
-        ret.errors.is_empty(),
+        !ret.diagnostics.has_errors(),
         "migrated output did not parse: {:?}",
-        ret.errors
+        ret.diagnostics
       );
     }
   }
