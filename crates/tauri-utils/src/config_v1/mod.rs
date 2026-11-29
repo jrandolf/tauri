@@ -142,113 +142,38 @@ pub enum BundleTarget {
   One(BundleType),
 }
 
-#[cfg(feature = "schemars")]
-pub(crate) trait Merge: Sized {
-  fn merge(self, other: Self) -> Self;
-}
-
 #[cfg(feature = "schema")]
-use schemars::schema::{Metadata, Schema};
-
-#[cfg(feature = "schema")]
-impl<T: Merge> Merge for Option<T> {
-  fn merge(self, other: Self) -> Self {
-    match (self, other) {
-      (Some(x), Some(y)) => Some(x.merge(y)),
-      (None, y) => y,
-      (x, None) => x,
-    }
-  }
-}
-
-#[cfg(feature = "schema")]
-impl<T: Merge> Merge for Box<T> {
-  fn merge(mut self, other: Self) -> Self {
-    *self = (*self).merge(*other);
-    self
-  }
-}
-
-#[cfg(feature = "schema")]
-impl<T> Merge for Vec<T> {
-  fn merge(mut self, other: Self) -> Self {
-    self.extend(other);
-    self
-  }
-}
-
-#[cfg(feature = "schema")]
-impl Merge for Metadata {
-  fn merge(self, other: Self) -> Self {
-    Metadata {
-      id: self.id.or(other.id),
-      title: self.title.or(other.title),
-      description: self.description.or(other.description),
-      default: self.default.or(other.default),
-      deprecated: self.deprecated || other.deprecated,
-      read_only: self.read_only || other.read_only,
-      write_only: self.write_only || other.write_only,
-      examples: self.examples.merge(other.examples),
-    }
-  }
-}
-
-#[cfg(feature = "schema")]
-fn apply_metadata(schema: Schema, metadata: Metadata) -> Schema {
-  if metadata == Metadata::default() {
-    schema
-  } else {
-    let mut schema_obj = schema.into_object();
-    schema_obj.metadata = Some(Box::new(metadata)).merge(schema_obj.metadata);
-    Schema::Object(schema_obj)
-  }
+fn add_description(mut schema: schemars::Schema, description: &str) -> schemars::Schema {
+  schema.insert("description".into(), description.into());
+  schema
 }
 
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for BundleTarget {
-  fn schema_name() -> std::string::String {
-    "BundleTarget".to_owned()
+  fn schema_name() -> std::borrow::Cow<'static, str> {
+    "BundleTarget".into()
   }
 
-  fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+  fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let any_of = vec![
-      schemars::schema::SchemaObject {
-        enum_values: Some(vec!["all".into()]),
-        metadata: Some(Box::new(schemars::schema::Metadata {
-          description: Some("Bundle all targets.".to_owned()),
-          ..Default::default()
-        })),
-        ..Default::default()
-      }
-      .into(),
-      apply_metadata(
+      schemars::json_schema!({
+        "enum": ["all"],
+        "description": "Bundle all targets.",
+      }),
+      add_description(
         generator.subschema_for::<Vec<BundleType>>(),
-        schemars::schema::Metadata {
-          description: Some("A list of bundle targets.".to_owned()),
-          ..Default::default()
-        },
+        "A list of bundle targets.",
       ),
-      apply_metadata(
+      add_description(
         generator.subschema_for::<BundleType>(),
-        schemars::schema::Metadata {
-          description: Some("A single bundle target.".to_owned()),
-          ..Default::default()
-        },
+        "A single bundle target.",
       ),
     ];
 
-    schemars::schema::SchemaObject {
-      subschemas: Some(Box::new(schemars::schema::SubschemaValidation {
-        any_of: Some(any_of),
-        ..Default::default()
-      })),
-      metadata: Some(Box::new(schemars::schema::Metadata {
-        description: Some("Targets to bundle. Each value is case insensitive.".to_owned()),
-        ..Default::default()
-      })),
-      ..Default::default()
-    }
-    .into()
+    schemars::json_schema!({
+      "anyOf": any_of,
+      "description": "Targets to bundle. Each value is case insensitive.",
+    })
   }
 }
 
@@ -2832,7 +2757,7 @@ impl<'d> serde::Deserialize<'d> for PackageVersion {
 pub struct PackageConfig {
   /// App name.
   #[serde(alias = "product-name")]
-  #[cfg_attr(feature = "schema", validate(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
+  #[cfg_attr(feature = "schema", schemars(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
   pub product_name: Option<String>,
   /// App version. It is a semver version number or a path to a `package.json` file containing the `version` field. If removed the version number from `Cargo.toml` is used.
   #[serde(deserialize_with = "version_deserializer", default)]

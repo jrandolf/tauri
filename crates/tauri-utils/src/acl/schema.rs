@@ -11,7 +11,8 @@ use std::{
   slice::Iter,
 };
 
-use schemars::schema::*;
+use schemars::{Schema, generate::SchemaSettings, json_schema};
+use serde_json::{Map, Value, json};
 
 use super::{Error, PERMISSION_SCHEMAS_FOLDER_NAME};
 use crate::{platform::Target, write_if_changed};
@@ -59,28 +60,19 @@ pub trait PermissionSchemaGenerator<
       _ => id.to_string(),
     };
 
-    let extensions = if let Some(description) = description {
-      [(
-        // This is non-standard, and only used by vscode right now,
-        // but it does work really well
-        "markdownDescription".to_string(),
-        serde_json::Value::String(description.to_string()),
-      )]
-      .into()
-    } else {
-      Default::default()
-    };
+    let mut schema = json_schema!({
+      "type": "string",
+      "const": command_name,
+    });
 
-    Schema::Object(SchemaObject {
-      metadata: Some(Box::new(Metadata {
-        description: description.map(ToString::to_string),
-        ..Default::default()
-      })),
-      instance_type: Some(InstanceType::String.into()),
-      const_value: Some(serde_json::Value::String(command_name)),
-      extensions,
-      ..Default::default()
-    })
+    if let Some(description) = description {
+      schema.insert("description".into(), description.into());
+      // This is non-standard, and only used by vscode right now,
+      // but it does work really well
+      schema.insert("markdownDescription".into(), description.into());
+    }
+
+    schema
   }
 
   /// Generate schemas for all possible permissions.
@@ -195,23 +187,33 @@ impl<'a> PermissionSchemaGenerator<'a, Iter<'a, PermissionSet>, Iter<'a, Permiss
 }
 
 /// Collect and include all possible identifiers in `Identifier` definition in the schema
-fn extend_identifier_schema(schema: &mut RootSchema, acl: &BTreeMap<String, Manifest>) {
-  if let Some(Schema::Object(identifier_schema)) = schema.definitions.get_mut("Identifier") {
+fn extend_identifier_schema(schema: &mut Schema, acl: &BTreeMap<String, Manifest>) {
+  if let Some(identifier_schema) = definition_mut(schema, "Identifier") {
     let permission_schemas = acl
       .iter()
       .flat_map(|(name, manifest)| manifest.gen_possible_permission_schemas(Some(name)))
       .collect::<Vec<_>>();
 
-    let new_subschemas = Box::new(SubschemaValidation {
-      one_of: Some(permission_schemas),
-      ..Default::default()
-    });
-
-    identifier_schema.subschemas = Some(new_subschemas);
-    identifier_schema.object = None;
-    identifier_schema.instance_type = None;
-    identifier_schema.metadata().description = Some("Permission identifier".to_string());
+    identifier_schema.remove("type");
+    identifier_schema.insert("oneOf".into(), json!(permission_schemas));
+    identifier_schema.insert("description".into(), "Permission identifier".into());
   }
+}
+
+/// Get the definition with the given name from a root schema.
+fn definition_mut<'a>(schema: &'a mut Schema, name: &str) -> Option<&'a mut Map<String, Value>> {
+  schema
+    .get_mut("definitions")?
+    .get_mut(name)?
+    .as_object_mut()
+}
+
+/// Generate the root schema of `T` as JSON Schema draft 07, the version editors expect for
+/// the permission and capability files.
+fn root_schema_for<T: schemars::JsonSchema>() -> Schema {
+  SchemaSettings::draft07()
+    .into_generator()
+    .into_root_schema_for::<T>()
 }
 
 /// Collect permission schemas and its associated scope schema and schema definitions from plugins
@@ -241,25 +243,26 @@ fn extend_identifier_schema(schema: &mut RootSchema, acl: &BTreeMap<String, Mani
 ///   }
 /// }
 /// ```
-fn extend_permission_entry_schema(root_schema: &mut RootSchema, acl: &BTreeMap<String, Manifest>) {
+fn extend_permission_entry_schema(root_schema: &mut Schema, acl: &BTreeMap<String, Manifest>) {
   const IDENTIFIER: &str = "identifier";
   const ALLOW: &str = "allow";
   const DENY: &str = "deny";
 
-  let mut collected_defs = vec![];
+  let mut collected_defs = Map::new();
 
-  if let Some(Schema::Object(obj)) = root_schema.definitions.get_mut("PermissionEntry") {
-    let any_of = obj.subschemas().any_of.as_mut().unwrap();
-    let Schema::Object(extend_permission_entry) = any_of.last_mut().unwrap() else {
-      unreachable!("PermissionsEntry should be an object not a boolean");
-    };
+  if let Some(obj) = definition_mut(root_schema, "PermissionEntry") {
+    let extend_permission_entry = obj
+      .get_mut("anyOf")
+      .and_then(Value::as_array_mut)
+      .and_then(|any_of| any_of.last_mut())
+      .and_then(Value::as_object_mut)
+      .expect("PermissionsEntry should be an object not a boolean");
 
     // remove default properties and save it to be added later as a fallback
-    let obj = extend_permission_entry.object.as_mut().unwrap();
-    let default_properties = std::mem::take(&mut obj.properties);
-
-    let default_identifier = default_properties.get(IDENTIFIER).cloned().unwrap();
-    let default_identifier = (IDENTIFIER.to_string(), default_identifier);
+    let default_properties = extend_permission_entry
+      .remove("properties")
+      .expect("PermissionsEntry object should have properties");
+    let default_identifier = default_properties[IDENTIFIER].clone();
 
     let mut all_of = vec![];
 
@@ -271,39 +274,32 @@ fn extend_permission_entry_schema(root_schema: &mut RootSchema, acl: &BTreeMap<S
     });
 
     for ((scope_schema, defs), acl_perm_schema) in schemas {
-      let mut perm_schema = SchemaObject::default();
-      perm_schema.subschemas().any_of = Some(acl_perm_schema);
-
-      let mut if_schema = SchemaObject::default();
-      if_schema.object().properties = [(IDENTIFIER.to_string(), perm_schema.into())].into();
-
-      let mut then_schema = SchemaObject::default();
-      then_schema.object().properties = [
-        (ALLOW.to_string(), scope_schema.clone()),
-        (DENY.to_string(), scope_schema),
-      ]
-      .into();
-
-      let mut obj = SchemaObject::default();
-      obj.object().properties = [default_identifier.clone()].into();
-      obj.subschemas().if_schema = Some(Box::new(if_schema.into()));
-      obj.subschemas().then_schema = Some(Box::new(then_schema.into()));
-
-      all_of.push(Schema::Object(obj));
+      all_of.push(json!({
+        "properties": { IDENTIFIER: default_identifier },
+        "if": {
+          "properties": { IDENTIFIER: { "anyOf": acl_perm_schema } },
+        },
+        "then": {
+          "properties": { ALLOW: scope_schema, DENY: scope_schema },
+        },
+      }));
       collected_defs.extend(defs);
     }
 
     // add back default properties as a fallback
-    let mut default_obj = SchemaObject::default();
-    default_obj.object().properties = default_properties;
-    all_of.push(Schema::Object(default_obj));
+    all_of.push(json!({ "properties": default_properties }));
 
     // replace extended PermissionEntry with the new schema
-    extend_permission_entry.subschemas().all_of = Some(all_of);
+    extend_permission_entry.insert("allOf".into(), all_of.into());
   }
 
   // extend root schema with definitions collected from plugins
-  root_schema.definitions.extend(collected_defs);
+  if let Some(definitions) = root_schema
+    .get_mut("definitions")
+    .and_then(Value::as_object_mut)
+  {
+    definitions.extend(collected_defs);
+  }
 }
 
 /// Generate schema for CapabilityFile with all possible plugins permissions
@@ -311,7 +307,7 @@ pub fn generate_capability_schema(
   acl: &BTreeMap<String, Manifest>,
   target: Target,
 ) -> crate::Result<()> {
-  let mut schema = schemars::schema_for!(CapabilityFile);
+  let mut schema = root_schema_for::<CapabilityFile>();
 
   extend_identifier_schema(&mut schema, acl);
   extend_permission_entry_schema(&mut schema, acl);
@@ -344,40 +340,34 @@ pub fn generate_capability_schema(
 }
 
 /// Extend schema with collected permissions from the passed [`PermissionFile`]s.
-fn extend_permission_file_schema(schema: &mut RootSchema, permissions: &[PermissionFile]) {
+fn extend_permission_file_schema(schema: &mut Schema, permissions: &[PermissionFile]) {
   // collect possible permissions
   let permission_schemas = permissions
     .iter()
     .flat_map(|p| p.gen_possible_permission_schemas(None))
-    .collect();
+    .collect::<Vec<_>>();
 
-  if let Some(Schema::Object(obj)) = schema.definitions.get_mut("PermissionSet") {
-    let permissions_obj = obj.object().properties.get_mut("permissions");
-    if let Some(Schema::Object(permissions_obj)) = permissions_obj {
-      // replace the permissions property schema object
-      // from a mere string to a reference to `PermissionKind`
-      permissions_obj.array().items.replace(
-        Schema::Object(SchemaObject {
-          reference: Some("#/definitions/PermissionKind".into()),
-          ..Default::default()
-        })
-        .into(),
-      );
+  let Some(permissions_obj) = definition_mut(schema, "PermissionSet")
+    .and_then(|set| set.get_mut("properties")?.get_mut("permissions"))
+    .and_then(Value::as_object_mut)
+  else {
+    return;
+  };
 
-      // add the new `PermissionKind` definition in the schema that
-      // is a list of all possible permissions collected
-      schema.definitions.insert(
-        "PermissionKind".into(),
-        Schema::Object(SchemaObject {
-          instance_type: Some(InstanceType::String.into()),
-          subschemas: Some(Box::new(SubschemaValidation {
-            one_of: Some(permission_schemas),
-            ..Default::default()
-          })),
-          ..Default::default()
-        }),
-      );
-    }
+  // replace the permissions property schema object
+  // from a mere string to a reference to `PermissionKind`
+  permissions_obj.insert(
+    "items".into(),
+    json!({ "$ref": "#/definitions/PermissionKind" }),
+  );
+
+  // add the new `PermissionKind` definition in the schema that
+  // is a list of all possible permissions collected
+  if let Some(definitions) = schema.get_mut("definitions").and_then(Value::as_object_mut) {
+    definitions.insert(
+      "PermissionKind".into(),
+      json!({ "type": "string", "oneOf": permission_schemas }),
+    );
   }
 }
 
@@ -386,7 +376,7 @@ pub fn generate_permissions_schema<P: AsRef<Path>>(
   permissions: &[PermissionFile],
   out_dir: P,
 ) -> Result<(), Error> {
-  let mut schema = schemars::schema_for!(PermissionFile);
+  let mut schema = root_schema_for::<PermissionFile>();
 
   extend_permission_file_schema(&mut schema, permissions);
 

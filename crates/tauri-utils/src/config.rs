@@ -27,7 +27,7 @@ use http::response::Builder;
 #[cfg(feature = "schema")]
 use schemars::JsonSchema;
 #[cfg(feature = "schema")]
-use schemars::schema::Schema;
+use schemars::Schema;
 use semver::Version;
 use serde::{
   Deserialize, Serialize, Serializer,
@@ -47,15 +47,12 @@ use std::{
 };
 
 #[cfg(feature = "schema")]
-fn add_description(schema: Schema, description: impl Into<String>) -> Schema {
+fn add_description(mut schema: Schema, description: impl Into<String>) -> Schema {
   let value = description.into();
-  if value.is_empty() {
-    schema
-  } else {
-    let mut schema_obj = schema.into_object();
-    schema_obj.metadata().description = value.into();
-    Schema::Object(schema_obj)
+  if !value.is_empty() {
+    schema.insert("description".into(), value.into());
   }
+  schema
 }
 
 /// Items to help with parsing content into a [`Config`].
@@ -228,21 +225,16 @@ pub enum BundleTarget {
 
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for BundleTarget {
-  fn schema_name() -> std::string::String {
-    "BundleTarget".to_owned()
+  fn schema_name() -> std::borrow::Cow<'static, str> {
+    "BundleTarget".into()
   }
 
-  fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+  fn json_schema(generator: &mut schemars::SchemaGenerator) -> Schema {
     let any_of = vec![
-      schemars::schema::SchemaObject {
-        const_value: Some("all".into()),
-        metadata: Some(Box::new(schemars::schema::Metadata {
-          description: Some("Bundle all targets.".to_owned()),
-          ..Default::default()
-        })),
-        ..Default::default()
-      }
-      .into(),
+      schemars::json_schema!({
+        "const": "all",
+        "description": "Bundle all targets.",
+      }),
       add_description(
         generator.subschema_for::<Vec<BundleType>>(),
         "A list of bundle targets.",
@@ -253,18 +245,10 @@ impl schemars::JsonSchema for BundleTarget {
       ),
     ];
 
-    schemars::schema::SchemaObject {
-      subschemas: Some(Box::new(schemars::schema::SubschemaValidation {
-        any_of: Some(any_of),
-        ..Default::default()
-      })),
-      metadata: Some(Box::new(schemars::schema::Metadata {
-        description: Some("Targets to bundle. Each value is case insensitive.".to_owned()),
-        ..Default::default()
-      })),
-      ..Default::default()
-    }
-    .into()
+    schemars::json_schema!({
+      "anyOf": any_of,
+      "description": "Targets to bundle. Each value is case insensitive.",
+    })
   }
 }
 
@@ -2132,22 +2116,23 @@ impl<'de> Deserialize<'de> for Color {
 
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for Color {
-  fn schema_name() -> String {
-    "Color".to_string()
+  fn schema_name() -> std::borrow::Cow<'static, str> {
+    "Color".into()
   }
 
-  fn json_schema(_generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
-    let mut schema = schemars::schema_for!(InnerColor).schema;
-    schema.metadata = None; // Remove `title: InnerColor` from schema
+  fn json_schema(generator: &mut schemars::SchemaGenerator) -> Schema {
+    let mut schema = InnerColor::json_schema(generator);
+    // Remove `title: InnerColor` from schema
+    schema.remove("title");
 
     // add hex color pattern validation
-    let any_of = schema.subschemas().any_of.as_mut().unwrap();
-    let schemars::schema::Schema::Object(str_schema) = any_of.first_mut().unwrap() else {
-      unreachable!()
-    };
-    str_schema.string().pattern = Some("^#?([A-Fa-f0-9]{3}|[A-Fa-f0-9]{6}|[A-Fa-f0-9]{8})$".into());
+    let str_schema = schema
+      .get_mut("anyOf")
+      .and_then(|any_of| any_of.get_mut(0))
+      .expect("InnerColor schema has an anyOf with the string variant first");
+    str_schema["pattern"] = "^#?([A-Fa-f0-9]{3}|[A-Fa-f0-9]{6}|[A-Fa-f0-9]{8})$".into();
 
-    schema.into()
+    schema
   }
 }
 
@@ -3720,18 +3705,15 @@ const ANDROID_HOSTNAME_SPECIAL_USE_TLDS: &[&str] = &[
 #[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(try_from = "String")]
-pub struct Hostname(
-  #[cfg_attr(
-    feature = "schema",
-    validate(
-      length(max = 253),
-      regex(
-        pattern = r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
-      )
-    )
-  )]
-  String,
-);
+// `try_from` takes the schema from `String`, so the constraints are set on the container
+#[cfg_attr(
+  feature = "schema",
+  schemars(extend(
+    "maxLength" = 253,
+    "pattern" = r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+  ))
+)]
+pub struct Hostname(String);
 
 impl Hostname {
   /// The hostname, e.g. `app.example.com`.
@@ -4674,7 +4656,7 @@ pub struct Config {
   ///    WiX upgrade code, which must be unique across applications and can be set explicitly with
   ///    [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
   #[serde(alias = "product-name")]
-  #[cfg_attr(feature = "schema", validate(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
+  #[cfg_attr(feature = "schema", schemars(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
   pub product_name: Option<String>,
   /// Overrides app's main binary filename.
   ///
@@ -5998,9 +5980,9 @@ mod test {
   #[cfg(feature = "schema")]
   #[test]
   fn android_tauri_protocol_hostname_schema_pattern() {
-    let schema = schemars::schema_for!(Hostname).schema;
-    let pattern = schema.string.unwrap().pattern.unwrap();
-    let pattern = regex::Regex::new(&pattern).unwrap();
+    let schema = schemars::schema_for!(Hostname);
+    let pattern = schema.get("pattern").and_then(|p| p.as_str()).unwrap();
+    let pattern = regex::Regex::new(pattern).unwrap();
 
     for valid in valid_android_tauri_protocol_hostnames() {
       assert!(pattern.is_match(&valid), "{valid}");

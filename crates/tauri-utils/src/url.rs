@@ -83,11 +83,11 @@ impl<'de> Deserialize<'de> for UrlScope {
 
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for UrlScope {
-  fn schema_name() -> String {
-    "UrlScope".to_string()
+  fn schema_name() -> std::borrow::Cow<'static, str> {
+    "UrlScope".into()
   }
 
-  fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+  fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     String::json_schema(generator)
   }
 }
@@ -149,11 +149,11 @@ pub struct UrlPattern(Arc<urlpattern::UrlPattern>, String);
 
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for UrlPattern {
-  fn schema_name() -> String {
-    "UrlPattern".to_string()
+  fn schema_name() -> std::borrow::Cow<'static, str> {
+    "UrlPattern".into()
   }
 
-  fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+  fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     String::json_schema(generator)
   }
 }

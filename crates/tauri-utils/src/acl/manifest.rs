@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 
 use super::{Permission, PermissionSet};
 #[cfg(feature = "schema")]
-use schemars::schema::*;
+use schemars::Schema;
 use serde::{Deserialize, Serialize};
 
 /// The default permission set of the plugin.
@@ -98,7 +98,7 @@ impl Manifest {
 }
 
 #[cfg(feature = "schema")]
-type ScopeSchema = (Schema, schemars::Map<String, Schema>);
+type ScopeSchema = (Schema, serde_json::Map<String, serde_json::Value>);
 
 #[cfg(feature = "schema")]
 impl Manifest {
@@ -108,17 +108,20 @@ impl Manifest {
       .global_scope_schema
       .as_ref()
       .map(|s| {
-        serde_json::from_value::<RootSchema>(s.clone()).map(|s| {
-          // convert RootSchema to Schema
-          let scope_schema = Schema::Object(SchemaObject {
-            array: Some(Box::new(ArrayValidation {
-              items: Some(Schema::Object(s.schema).into()),
-              ..Default::default()
-            })),
-            ..Default::default()
+        serde_json::from_value::<Schema>(s.clone()).map(|mut s| {
+          let definitions = match s.remove("definitions") {
+            Some(serde_json::Value::Object(definitions)) => definitions,
+            _ => Default::default(),
+          };
+          s.remove("$schema");
+
+          // the root schema describes a single scope, the permission takes a list of them
+          let scope_schema = schemars::json_schema!({
+            "type": "array",
+            "items": s,
           });
 
-          (scope_schema, s.definitions)
+          (scope_schema, definitions)
         })
       })
       .transpose()
