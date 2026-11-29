@@ -78,15 +78,8 @@ pub(crate) fn default_runtime(attributes: Attributes, input: Input) -> TokenStre
 
   // set the default value of the last generic parameter to the provided runtime type
   match wry_runtime {
-    GenericParam::Type(
-      param @ TypeParam {
-        eq_token: None,
-        default: None,
-        ..
-      },
-    ) => {
-      param.eq_token = Some(parse_quote!(=));
-      param.default = Some(attributes.default_type);
+    GenericParam::Type(param @ TypeParam { default: None, .. }) => {
+      param.default = Some((parse_quote!(=), attributes.default_type));
     }
     _ => {
       panic!("DefaultRuntime requires the last parameter to not have a default value")
